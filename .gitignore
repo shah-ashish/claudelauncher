@@ -1,0 +1,22 @@
+# Rust build output
+/target/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE and editor state
+.idea/
+.vs/
+.vscode/settings.json
+*.suo
+*.user
+
+# Temporary files
+*.tmp
+*.log
+Thumbs.db
+Desktop.ini
