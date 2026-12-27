@@ -7,7 +7,8 @@ use gpui::{
 use gpui_component::{Root, Sizable, input::{Input, InputEvent, InputState}};
 use gpui_platform::application;
 use serde::{Deserialize, Serialize};
-use std::{collections::{HashMap, HashSet}, env, fs, io::Write, path::{Component, Path, PathBuf}, process::{Child, Command}, thread, time::Duration};
+use std::{collections::{HashMap, HashSet}, env, fs, io::Write, path::{Component, Path, PathBuf}, process::{Child, Command}, thread, time::{Duration, SystemTime, UNIX_EPOCH}};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use uuid::Uuid;
 
 const INK: u32 = 0xF1F1F6;
@@ -22,11 +23,19 @@ const ACCENT_TEXT: u32 = 0xD6D4FF;
 const ACCENT_BORDER: u32 = 0x8581E0;
 const DANGER: u32 = 0xB3261E;
 const DANGER_TEXT: u32 = 0xFF8A80;
+const RUNNING: u32 = 0x3FCB8F;
+const RUNNING_DIM: u32 = 0x17382E;
+
+/// How often to check which profiles are open.
+const SCAN_EVERY: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Profile {
     email: String,
     folder: String,
+    /// Seconds since 1970 when this profile was last opened from the launcher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_used: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,6 +52,10 @@ struct AccountsApp {
     input_events: Option<Subscription>,
     /// Folders of profiles being launched; the main account is "".
     opening: HashSet<String>,
+    /// Folders of profiles with an open Claude app; the main account is "".
+    running: HashSet<String>,
+    /// The main account is not in accounts.json, so its time is kept apart.
+    main_last_used: Option<u64>,
     search: Entity<InputState>,
     menu: Option<usize>,
     message: Option<String>,
@@ -82,7 +95,13 @@ impl AccountsApp {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search profiles"));
         // Redraw as the user types, so filtering is immediate.
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let main_last_used = fs::read_to_string(root.join("main_last_used"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        watch_running(cx);
         Self {
+            running: HashSet::new(),
+            main_last_used,
             profiles,
             dialog: None,
             input: None,
@@ -177,6 +196,8 @@ impl AccountsApp {
             let app = format!("shell:AppsFolder\\{}!{}", package.family, package.app_id);
             if let Err(error) = Command::new("explorer.exe").arg(app).spawn() {
                 self.message = Some(format!("Could not open Claude: {error}"));
+            } else {
+                self.record_use("");
             }
             return;
         }
@@ -187,9 +208,38 @@ impl AccountsApp {
         let exe = PathBuf::from(package.location).join("app").join("Claude.exe");
         let data = self.root.join(folder);
         match Command::new(exe).arg(format!("--user-data-dir={}", data.display())).spawn() {
-            Ok(child) => self.sessions.entry(folder.to_owned()).or_default().push(child),
+            Ok(child) => {
+                self.sessions.entry(folder.to_owned()).or_default().push(child);
+                self.record_use(folder);
+            }
             Err(error) => self.message = Some(format!("Could not open Claude: {error}")),
         }
+    }
+
+    fn record_use(&mut self, folder: &str) {
+        let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else { return };
+        let now = now.as_secs();
+        let saved = if folder.is_empty() {
+            self.main_last_used = Some(now);
+            fs::write(self.root.join("main_last_used"), now.to_string()).map_err(|e| e.to_string())
+        } else {
+            for profile in self.profiles.iter_mut().filter(|p| p.folder == folder) {
+                profile.last_used = Some(now);
+            }
+            self.persist()
+        };
+        if let Err(error) = saved {
+            self.message = Some(format!("Claude opened, but the last-used time was not saved: {error}"));
+        }
+    }
+
+    /// The folder of the most recently opened profile; "" is the main account.
+    fn last_used_folder(&self) -> Option<String> {
+        self.profiles.iter()
+            .filter_map(|p| p.last_used.map(|time| (time, p.folder.clone())))
+            .chain(self.main_last_used.map(|time| (time, String::new())))
+            .max_by_key(|(time, _)| *time)
+            .map(|(_, folder)| folder)
     }
 
     fn save_text_dialog(&mut self, cx: &mut Context<Self>) {
@@ -210,7 +260,7 @@ impl AccountsApp {
                     return;
                 }
                 let folder = Uuid::new_v4().simple().to_string()[..8].to_owned();
-                self.profiles.push(Profile { email: value, folder });
+                self.profiles.push(Profile { email: value, folder, last_used: None });
                 match self.persist() {
                     Ok(()) => {
                         // Close first: a launch error then shows on the main screen.
@@ -313,6 +363,68 @@ impl AccountsApp {
     }
 }
 
+/// Keeps `running` up to date for as long as the window is open.
+fn watch_running(cx: &mut Context<AccountsApp>) {
+    cx.spawn(async move |this, cx| {
+        let mut system = System::new();
+        loop {
+            let scan = cx.background_executor().spawn(async move {
+                let running = running_profiles(&mut system);
+                (system, running)
+            });
+            let (scanned, running) = scan.await;
+            system = scanned;
+            let updated = this.update(cx, |this, cx| {
+                if this.running != running {
+                    this.running = running;
+                    cx.notify();
+                }
+            });
+            if updated.is_err() {
+                break;
+            }
+            cx.background_executor().timer(SCAN_EVERY).await;
+        }
+    })
+    .detach();
+}
+
+fn running_profiles(system: &mut System) -> HashSet<String> {
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        ProcessRefreshKind::new().with_cmd(UpdateKind::OnlyIfNotSet).with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    system.processes().values()
+        .filter_map(|process| {
+            let exe = process.exe()?.to_string_lossy();
+            let args: Vec<String> = process.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            profile_of_process(&exe, &args)
+        })
+        .collect()
+}
+
+/// Which profile a process is the Claude desktop app for: "" for the main
+/// account, or `None` if it is something else.
+fn profile_of_process(exe: &str, args: &[String]) -> Option<String> {
+    // Only the desktop package. Claude Code's command line is also claude.exe.
+    let exe = exe.replace('/', "\\").to_ascii_lowercase();
+    if !(exe.contains("\\windowsapps\\claude_") && exe.ends_with("\\claude.exe")) {
+        return None;
+    }
+    // Helper processes (renderer, GPU and so on) carry --type=.
+    if args.iter().any(|a| a.starts_with("--type=")) {
+        return None;
+    }
+    let Some(data) = args.iter().find_map(|a| a.strip_prefix("--user-data-dir=")) else {
+        return Some(String::new());
+    };
+    let data = data.trim_matches('"').replace('/', "\\");
+    let mut parts = data.trim_end_matches('\\').rsplit('\\');
+    let folder = parts.next()?;
+    let parent = parts.next()?;
+    parent.eq_ignore_ascii_case("ClaudeProfiles").then(|| folder.to_owned())
+}
+
 /// A command that does not flash a console window.
 fn hidden_command(program: &str) -> Command {
     let mut command = Command::new(program);
@@ -374,13 +486,15 @@ impl Render for AccountsApp {
         let card_width = ((content - 20. * (columns - 1.)) / columns).floor();
         let narrow = content < 720.;
 
+        let last_used = self.last_used_folder();
         let mut grid = div().w(px(content)).flex().flex_wrap().gap_5().items_start().pb_6();
         let mut shown = 0;
         if "main account your normal claude profile".contains(&query) {
             shown += 1;
             grid = grid.child(profile_card(
                 "Main account".into(), "Your normal Claude profile".into(), 0, card_width,
-                false, self.opening.contains(""), cx,
+                false, self.opening.contains(""),
+                Status { running: self.running.contains(""), last_used: last_used.as_deref() == Some("") }, cx,
             ));
         }
         for (index, profile) in self.profiles.iter().enumerate() {
@@ -389,7 +503,11 @@ impl Render for AccountsApp {
                 let card_index = index + 1;
                 grid = grid.child(profile_card(
                     profile.email.clone(), "Separate Claude profile".into(), card_index, card_width,
-                    self.menu == Some(card_index), self.opening.contains(&profile.folder), cx,
+                    self.menu == Some(card_index), self.opening.contains(&profile.folder),
+                    Status {
+                        running: self.running.contains(&profile.folder),
+                        last_used: last_used.as_deref() == Some(profile.folder.as_str()),
+                    }, cx,
                 ));
             }
         }
@@ -511,6 +629,16 @@ fn logo_profile(color: u32, height: gpui::Pixels) -> impl IntoElement {
         .child(div().w(px(5.)).h(px(5.)).bg(rgb(INK)).rounded_md())
 }
 
+struct Status {
+    running: bool,
+    last_used: bool,
+}
+
+fn badge(label: &'static str, background: u32, color: u32) -> impl IntoElement {
+    div().flex_none().px_2().rounded(px(6.)).bg(rgb(background)).text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(color)).child(label)
+}
+
 fn profile_card(
     title: String,
     subtitle: String,
@@ -518,6 +646,7 @@ fn profile_card(
     width: f32,
     menu_open: bool,
     opening: bool,
+    status: Status,
     cx: &mut Context<AccountsApp>,
 ) -> impl IntoElement {
     let is_main = index == 0;
@@ -530,14 +659,21 @@ fn profile_card(
         4 => (0x421E32, 0xF5A9CD),
         _ => (0x3A3216, 0xEAD58A),
     };
-    let border = if is_main { ACCENT_BORDER } else { BORDER };
+    let border = if status.running { RUNNING } else if is_main { ACCENT_BORDER } else { BORDER };
     let mut identity = div().flex().items_center().gap_3()
         .child(div().flex_none().w(px(48.)).h(px(48.)).bg(rgb(avatar)).rounded(px(14.)).flex()
             .items_center().justify_center().text_lg().font_weight(gpui::FontWeight::BOLD)
             .text_color(rgb(avatar_text)).child(initials))
         .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
             .child(div().truncate().text_base().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-            .child(div().truncate().text_sm().text_color(rgb(MUTED)).child(subtitle)));
+            // Badges take the subtitle's place, so cards keep one height.
+            .child(if status.running || status.last_used {
+                div().flex().items_center().h(px(23.)).gap_2()
+                    .children(status.running.then(|| badge("Running", RUNNING_DIM, RUNNING)))
+                    .children(status.last_used.then(|| badge("Last used", ACCENT_DIM, ACCENT_TEXT)))
+            } else {
+                div().truncate().text_sm().text_color(rgb(MUTED)).child(subtitle)
+            }));
     if !is_main {
         identity = identity.child(action_button(format!("profile-menu-{index}"), "...", SURFACE, cx.listener(move |this, _, _, cx| {
             this.menu = Some(index);
@@ -618,4 +754,34 @@ fn main() {
         ).detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::profile_of_process;
+
+    const APP: &str = r"C:\Program Files\WindowsApps\Claude_1.0.0.0_x64__abc\app\Claude.exe";
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn main_account_has_no_data_dir() {
+        assert_eq!(profile_of_process(APP, &args(&["Claude.exe"])), Some(String::new()));
+    }
+
+    #[test]
+    fn profile_is_named_by_its_folder() {
+        let data = r"--user-data-dir=C:\Users\a b\AppData\Roaming\ClaudeProfiles\1a2b3c4d";
+        assert_eq!(profile_of_process(APP, &args(&["Claude.exe", data])), Some("1a2b3c4d".into()));
+    }
+
+    #[test]
+    fn helpers_and_other_programs_are_ignored() {
+        assert_eq!(profile_of_process(APP, &args(&["Claude.exe", "--type=renderer"])), None);
+        assert_eq!(profile_of_process(r"C:\Users\a\.local\bin\claude.exe", &args(&["claude"])), None);
+        let other = r"--user-data-dir=C:\Temp\elsewhere";
+        assert_eq!(profile_of_process(APP, &args(&["Claude.exe", other])), None);
+    }
 }
