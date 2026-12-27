@@ -1,24 +1,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, TaskExt,
-    Window, WindowBounds, WindowOptions, div, hsla, px, rgb, size,
+    Animation, AnimationExt, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, TaskExt,
+    Window, WindowBounds, WindowOptions, deferred, div, hsla, px, rgb, size,
 };
-use gpui_component::{Root, input::{Input, InputEvent, InputState}};
+use gpui_component::{Root, Sizable, input::{Input, InputEvent, InputState}};
 use gpui_platform::application;
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, HashSet}, env, fs, io::Write, path::{Component, Path, PathBuf}, process::{Child, Command}, thread, time::Duration};
 use uuid::Uuid;
 
-const INK: u32 = 0xECECF2;
-const MUTED: u32 = 0xA1A3B0;
-const SURFACE: u32 = 0x1A1B22;
+const INK: u32 = 0xF1F1F6;
+const MUTED: u32 = 0xA5A7B8;
+const SURFACE: u32 = 0x1A1B23;
 const SURFACE_ALT: u32 = 0x24252E;
-const BORDER: u32 = 0x2E303A;
-const CANVAS: u32 = 0x101116;
-const ACCENT: u32 = 0x5146D5;
-const ACCENT_DIM: u32 = 0x302C5C;
-const DANGER: u32 = 0xB83E50;
+const BORDER: u32 = 0x2C2E3A;
+const CANVAS: u32 = 0x0F1015;
+const ACCENT: u32 = 0x4F4AC9;
+const ACCENT_DIM: u32 = 0x2B2A55;
+const ACCENT_TEXT: u32 = 0xD6D4FF;
+const ACCENT_BORDER: u32 = 0x8581E0;
+const DANGER: u32 = 0xB3261E;
+const DANGER_TEXT: u32 = 0xFF8A80;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Profile {
@@ -35,7 +38,6 @@ enum DialogMode {
 
 struct AccountsApp {
     profiles: Vec<Profile>,
-    selected: usize,
     dialog: Option<DialogMode>,
     input: Option<Entity<InputState>>,
     input_events: Option<Subscription>,
@@ -78,9 +80,10 @@ impl AccountsApp {
             Err(error) => (Vec::new(), Some(format!("Could not read saved profiles: {error}"))),
         };
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search profiles"));
+        // Redraw as the user types, so filtering is immediate.
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         Self {
             profiles,
-            selected: 0,
             dialog: None,
             input: None,
             input_events: None,
@@ -129,6 +132,7 @@ impl AccountsApp {
                 this.save_text_dialog(cx);
             }
         }));
+        input.update(cx, |input, cx| input.focus(window, cx));
         self.input = Some(input);
         self.dialog = Some(mode);
         self.message = None;
@@ -207,19 +211,17 @@ impl AccountsApp {
                 }
                 let folder = Uuid::new_v4().simple().to_string()[..8].to_owned();
                 self.profiles.push(Profile { email: value, folder });
-                self.selected = self.profiles.len();
                 match self.persist() {
                     Ok(()) => {
                         // Close first: a launch error then shows on the main screen.
                         self.dialog = None;
                         self.input = None;
                         self.input_events = None;
-                        self.open_profile(self.selected, cx);
+                        self.open_profile(self.profiles.len(), cx);
                         return;
                     }
                     Err(error) => {
                         self.profiles.pop();
-                        self.selected = 0;
                         self.message = Some(format!("Could not save profile: {error}"));
                     }
                 }
@@ -232,7 +234,6 @@ impl AccountsApp {
                 }
                 if let Some(previous) = self.profiles.get(index).map(|profile| profile.email.clone()) {
                     self.profiles[index].email = value;
-                    self.selected = index + 1;
                     if let Err(error) = self.persist() {
                         self.profiles[index].email = previous;
                         self.message = Some(format!("Could not save profile: {error}"));
@@ -278,7 +279,6 @@ impl AccountsApp {
             }
         }
         let removed = self.profiles.remove(index);
-        self.selected = 0;
         self.menu = None;
         if let Err(error) = self.persist() {
             self.profiles.insert(index, removed);
@@ -363,50 +363,81 @@ fn claude_package() -> Result<ClaudePackage, String> {
 }
 
 impl Render for AccountsApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let mut grid = div().flex().flex_wrap().gap_5().items_start();
-        if query.is_empty() || "main account your normal claude profile".contains(&query) {
+
+        // Fit as many columns as the window allows, then share the width.
+        let viewport = f32::from(window.viewport_size().width);
+        let pad = if viewport < 720. { 20. } else { 48. };
+        let content = (viewport - pad * 2.).clamp(260., 1120.);
+        let columns = ((content + 20.) / 320.).floor().max(1.);
+        let card_width = ((content - 20. * (columns - 1.)) / columns).floor();
+        let narrow = content < 720.;
+
+        let mut grid = div().w(px(content)).flex().flex_wrap().gap_5().items_start().pb_6();
+        let mut shown = 0;
+        if "main account your normal claude profile".contains(&query) {
+            shown += 1;
             grid = grid.child(profile_card(
-                "Main account".into(), "Your normal Claude profile".into(), 0, true,
-                self.selected == 0, self.menu == Some(0), self.opening.contains(""), cx,
+                "Main account".into(), "Your normal Claude profile".into(), 0, card_width,
+                false, self.opening.contains(""), cx,
             ));
         }
         for (index, profile) in self.profiles.iter().enumerate() {
             if profile.email.to_lowercase().contains(&query) {
+                shown += 1;
                 let card_index = index + 1;
                 grid = grid.child(profile_card(
-                    profile.email.clone(), "Separate Claude profile".into(), card_index, false,
-                    self.selected == card_index, self.menu == Some(card_index),
-                    self.opening.contains(&profile.folder), cx,
+                    profile.email.clone(), "Separate Claude profile".into(), card_index, card_width,
+                    self.menu == Some(card_index), self.opening.contains(&profile.folder), cx,
                 ));
             }
         }
 
-        let header = div().flex().items_center().justify_between().gap_6()
-            .child(div().flex().items_center().gap_4()
-                .child(brand_mark())
-                .child(div().flex().flex_col().gap_1()
-                    .child(div().text_3xl().font_weight(gpui::FontWeight::BOLD).child("Claude Accounts"))
-                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
-                        "Choose a profile to open Claude | {} profiles", self.profiles.len() + 1,
-                    )))))
-            .child(div().flex().items_center().gap_3()
-                .child(Input::new(&self.search).w(px(260.)).h(px(44.)).bg(rgb(SURFACE))
-                    .rounded_md().border_1().border_color(rgb(BORDER)).text_color(rgb(INK)))
-                .child(action_button("add-profile", "+  Add profile", ACCENT, cx.listener(|this, _, window, cx| {
-                    this.begin_text_dialog(DialogMode::Add, window, cx);
-                }))));
+        let title = div().flex().items_center().gap_4()
+            .child(brand_mark())
+            .child(div().flex().flex_col().gap_1()
+                .child(div().text_3xl().font_weight(gpui::FontWeight::BOLD).child("Claude Accounts"))
+                .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                    "Choose a profile to open Claude \u{b7} {} profiles", self.profiles.len() + 1,
+                ))));
+        let mut search = div().child(Input::new(&self.search).large().w_full().h(px(44.)).bg(rgb(SURFACE))
+            .rounded(px(12.)).border_1().border_color(rgb(BORDER)).text_color(rgb(INK)));
+        search = if narrow { search.flex_1().min_w_0() } else { search.w(px(260.)) };
+        let mut tools = div().flex().items_center().gap_3()
+            .child(search)
+            .child(action_button("add-profile", "+  Add profile", ACCENT, cx.listener(|this, _, window, cx| {
+                this.menu = None;
+                this.begin_text_dialog(DialogMode::Add, window, cx);
+            })));
+        if narrow {
+            tools = tools.w_full();
+        }
+        let header = div().w(px(content)).flex().flex_wrap().items_end().justify_between().gap_5()
+            .child(title)
+            .child(tools);
 
-        let mut body = div().size_full().bg(rgb(CANVAS)).text_color(rgb(INK)).font_family("Segoe UI")
-            .px(px(80.)).py(px(56.)).flex().flex_col().gap_7()
+        let mut body = div().relative().size_full().bg(rgb(CANVAS)).text_color(rgb(INK)).font_family("Segoe UI")
+            .py(px(pad)).flex().flex_col().items_center().gap_7()
             .child(header)
-            .child(div().id("profile-scroll").overflow_y_scroll().flex_1().child(grid));
+            .child(div().id("profile-scroll").w_full().flex_1().min_h_0().overflow_y_scroll()
+                .flex().flex_col().items_center()
+                .child(grid)
+                .children((shown == 0).then(|| {
+                    div().text_sm().text_color(rgb(MUTED)).child("No profiles match your search.")
+                })));
 
         if let Some(message) = &self.message {
             if self.dialog.is_none() {
-                body = body.child(div().text_sm().text_color(rgb(0xF07482)).child(message.clone()));
+                body = body.child(div().w(px(content)).text_sm().text_color(rgb(DANGER_TEXT)).child(message.clone()));
             }
+        }
+
+        // Clicking anywhere outside an open card menu closes it.
+        if self.menu.is_some() {
+            body = body.child(deferred(div().id("menu-backdrop").absolute().top_0().left_0().size_full()
+                .occlude()
+                .on_click(cx.listener(|this, _, _, cx| { this.menu = None; cx.notify(); }))));
         }
 
         if let Some(mode) = self.dialog {
@@ -422,40 +453,43 @@ impl Render for AccountsApp {
                     "Remove {} and delete its local data? Claude sessions launched from this app will be closed.", p.email,
                 )).unwrap_or_default(),
             };
-            let mut card = div().w(px(440.)).bg(rgb(SURFACE)).rounded_lg().border_1()
-                .border_color(rgb(BORDER)).p_8().flex().flex_col().gap_4()
+            let mut card = div().w(px((viewport - 40.).min(440.))).bg(rgb(SURFACE)).rounded(px(20.)).border_1()
+                .border_color(rgb(BORDER)).shadow_lg().p_8().flex().flex_col().gap_5()
                 .child(div().text_2xl().font_weight(gpui::FontWeight::BOLD).child(title))
                 .child(div().text_sm().text_color(rgb(MUTED)).child(description));
+            let cancel = cx.listener(|this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx| {
+                this.dialog = None; this.input = None; this.input_events = None; this.message = None; cx.notify();
+            });
             if matches!(mode, DialogMode::Add | DialogMode::Rename(_)) {
-                card = card.child(div().flex().flex_col().gap_2()
-                    .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Profile name or email")));
                 if let Some(input) = &self.input {
-                    card = card.child(Input::new(input).w_full().h(px(48.)).bg(rgb(SURFACE_ALT))
-                        .rounded_md().border_1().border_color(rgb(BORDER)).text_color(rgb(INK)));
+                    card = card.child(div().flex().flex_col().gap_2()
+                        .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("Profile name or email"))
+                        .child(Input::new(input).large().w_full().h(px(48.)).bg(rgb(SURFACE_ALT))
+                            .rounded(px(12.)).border_1().border_color(rgb(BORDER)).text_color(rgb(INK))));
                 }
                 if let Some(error) = &self.message {
-                    card = card.child(div().text_sm().text_color(rgb(0xF07482)).child(error.clone()));
+                    card = card.child(div().text_sm().text_color(rgb(DANGER_TEXT)).child(error.clone()));
                 }
-                card = card.child(div().flex().justify_end().gap_2().pt_2()
-                    .child(action_button("cancel-dialog", "Cancel", SURFACE_ALT, cx.listener(|this, _, _, cx| {
-                        this.dialog = None; this.input = None; this.input_events = None; this.message = None; cx.notify();
-                    })))
-                    .child(action_button("save-dialog", "Save and sign in", ACCENT, cx.listener(|this, _, _, cx| {
+                let save = if matches!(mode, DialogMode::Add) { "Save and sign in" } else { "Save" };
+                card = card.child(div().flex().justify_end().gap_3()
+                    .child(action_button("cancel-dialog", "Cancel", SURFACE_ALT, cancel))
+                    .child(action_button("save-dialog", save, ACCENT, cx.listener(|this, _, _, cx| {
                         this.save_text_dialog(cx)
                     }))));
             } else {
-                card = card.child(div().flex().justify_end().gap_2().pt_2()
-                    .child(action_button("cancel-remove", "Cancel", SURFACE_ALT, cx.listener(|this, _, _, cx| {
-                        this.dialog = None; cx.notify();
-                    })))
+                card = card.child(div().flex().justify_end().gap_3()
+                    .child(action_button("cancel-remove", "Cancel", SURFACE_ALT, cancel))
                     .child(action_button("confirm-remove", "Remove profile", DANGER, cx.listener(|this, _, _, cx| {
                         if let Some(DialogMode::Remove(index)) = this.dialog {
                             this.remove_profile(index, cx);
                         }
                     }))));
             }
-            body = body.child(div().id("profile-dialog-overlay").absolute().inset_0().occlude().flex()
-                .items_center().justify_center().bg(hsla(0., 0., 0., 0.76)).child(card));
+            body = body.child(div().id("profile-dialog-overlay").absolute().top_0().left_0().size_full()
+                .occlude().flex().items_center().justify_center().bg(hsla(0., 0., 0., 0.65)).child(card)
+                .with_animation("dialog-fade", Animation::new(Duration::from_millis(140)), |overlay, delta| {
+                    overlay.opacity(delta)
+                }));
         }
         body
     }
@@ -481,67 +515,77 @@ fn profile_card(
     title: String,
     subtitle: String,
     index: usize,
-    is_main: bool,
-    selected: bool,
+    width: f32,
     menu_open: bool,
     opening: bool,
     cx: &mut Context<AccountsApp>,
 ) -> impl IntoElement {
+    let is_main = index == 0;
     let initials = title.chars().next().unwrap_or('A').to_uppercase().to_string();
-    let title = if title.chars().count() > 27 {
-        format!("{}...", title.chars().take(24).collect::<String>())
-    } else { title };
     let (avatar, avatar_text) = match index % 6 {
-        0 => (0x343064, 0xC2BCFF),
-        1 => (0x12382F, 0x83DDBB),
-        2 => (0x452A1C, 0xFFC08C),
-        3 => (0x163149, 0x9BCBFF),
-        4 => (0x482239, 0xF3A0C4),
-        _ => (0x3E3718, 0xE7D37D),
+        0 => (0x2E2C5E, 0xC9C7FF),
+        1 => (0x17382E, 0x8FE0C2),
+        2 => (0x43291A, 0xFFBD8F),
+        3 => (0x182F47, 0x9FCBF5),
+        4 => (0x421E32, 0xF5A9CD),
+        _ => (0x3A3216, 0xEAD58A),
     };
-    let border = if selected { 0x7971E5 } else { BORDER };
-    let card_height = if menu_open { px(210.) } else { px(158.) };
+    let border = if is_main { ACCENT_BORDER } else { BORDER };
     let mut identity = div().flex().items_center().gap_3()
-        .child(div().w(px(48.)).h(px(48.)).bg(rgb(avatar)).rounded_lg().flex()
-            .items_center().justify_center().text_xl().font_weight(gpui::FontWeight::BOLD)
+        .child(div().flex_none().w(px(48.)).h(px(48.)).bg(rgb(avatar)).rounded(px(14.)).flex()
+            .items_center().justify_center().text_lg().font_weight(gpui::FontWeight::BOLD)
             .text_color(rgb(avatar_text)).child(initials))
-        .child(div().flex_1().flex().flex_col().gap_1()
-            .child(div().text_base().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-            .child(div().text_sm().text_color(rgb(MUTED)).child(subtitle)));
+        .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+            .child(div().truncate().text_base().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(div().truncate().text_sm().text_color(rgb(MUTED)).child(subtitle)));
     if !is_main {
         identity = identity.child(action_button(format!("profile-menu-{index}"), "...", SURFACE, cx.listener(move |this, _, _, cx| {
-            this.menu = if this.menu == Some(index) { None } else { Some(index) };
+            this.menu = Some(index);
             cx.notify();
         })));
     }
-    let mut card = div().id(("profile-card", index)).w(px(360.)).h(card_height).p_5()
-        .bg(rgb(SURFACE)).rounded_lg().border_1().border_color(rgb(border))
-        .flex().flex_col().justify_between()
-        .on_click(cx.listener(move |this, _, _, cx| { this.selected = index; cx.notify(); }))
+    let mut card = div().relative().w(px(width)).p_5().bg(rgb(SURFACE)).rounded(px(18.)).border_1()
+        .border_color(rgb(border)).hover(|style| style.border_color(rgb(ACCENT_BORDER)))
+        .flex().flex_col().gap_6()
         .child(identity);
+    let (open_color, open_text) = if is_main { (ACCENT, 0xFFFFFF) } else { (ACCENT_DIM, ACCENT_TEXT) };
+    card = card.child(div().id(format!("open-profile-{index}")).w_full().h(px(44.)).bg(rgb(open_color))
+        .rounded(px(12.)).cursor_pointer().flex().items_center().justify_center().text_sm()
+        .font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(open_text))
+        .hover(|style| style.opacity(0.88)).active(|style| style.opacity(0.72))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.open_profile(index, cx);
+            cx.notify();
+        })).child(if opening { "Opening..." } else { "Open" }));
     if menu_open && !is_main {
-        card = card.child(div().flex().justify_end().gap_2()
-            .child(action_button(format!("rename-profile-{index}"), "Rename", SURFACE_ALT, cx.listener(move |this, _, window, cx| {
+        // Floats above the other cards without changing any card's size.
+        let menu = div().absolute().top(px(68.)).right(px(16.)).w(px(168.)).p_1()
+            .bg(rgb(SURFACE)).rounded(px(12.)).border_1().border_color(rgb(BORDER)).shadow_lg()
+            .occlude().flex().flex_col()
+            .child(menu_item(format!("rename-profile-{index}"), "Rename", INK, cx.listener(move |this, _, window, cx| {
                 this.menu = None;
                 this.begin_text_dialog(DialogMode::Rename(index - 1), window, cx);
             })))
-            .child(action_button(format!("remove-profile-{index}"), "Remove", DANGER, cx.listener(move |this, _, _, cx| {
+            .child(menu_item(format!("remove-profile-{index}"), "Remove...", DANGER_TEXT, cx.listener(move |this, _, _, cx| {
                 this.menu = None;
                 this.dialog = Some(DialogMode::Remove(index - 1));
                 this.message = None;
                 cx.notify();
-            }))));
+            })));
+        card = card.child(deferred(menu).with_priority(1));
     }
-    let open_color = if is_main { ACCENT } else { ACCENT_DIM };
-    card = card.child(div().id(format!("open-profile-{index}")).w_full().h(px(44.)).bg(rgb(open_color))
-        .rounded_md().cursor_pointer().flex().items_center().justify_center().text_sm()
-        .font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(INK))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.selected = index;
-            this.open_profile(index, cx);
-            cx.notify();
-        })).child(if opening { "Opening..." } else { "Open" }));
     card
+}
+
+fn menu_item(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    color: u32,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div().id(id).h(px(44.)).px_3().rounded(px(8.)).cursor_pointer().flex().items_center()
+        .text_sm().text_color(rgb(color)).hover(|style| style.bg(rgb(SURFACE_ALT)))
+        .on_click(on_click).child(label)
 }
 
 fn action_button(
@@ -551,9 +595,10 @@ fn action_button(
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let foreground = if color == ACCENT || color == DANGER { 0xFFFFFF } else { INK };
-    div().id(id).px_4().py_3().bg(rgb(color)).rounded_md().cursor_pointer().flex()
+    div().id(id).flex_none().h(px(44.)).px_4().bg(rgb(color)).rounded(px(12.)).cursor_pointer().flex()
         .items_center().justify_center().text_sm().font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(foreground)).on_click(on_click).child(label)
+        .text_color(rgb(foreground)).hover(|style| style.opacity(0.88)).active(|style| style.opacity(0.72))
+        .on_click(on_click).child(label)
 }
 
 fn main() {
@@ -561,7 +606,11 @@ fn main() {
         gpui_component::init(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(760.)), cx);
         cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(420.), px(480.))),
+                ..Default::default()
+            },
             |window, cx| {
                 let view = cx.new(|cx| AccountsApp::new(window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
