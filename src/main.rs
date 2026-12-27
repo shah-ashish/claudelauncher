@@ -1,11 +1,13 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, TaskExt,
+    App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, TaskExt,
     Window, WindowBounds, WindowOptions, div, hsla, px, rgb, size,
 };
-use gpui_component::{Root, input::{Input, InputState}};
+use gpui_component::{Root, input::{Input, InputEvent, InputState}};
 use gpui_platform::application;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, env, fs, path::{Component, PathBuf}, process::{Child, Command}};
+use std::{collections::{HashMap, HashSet}, env, fs, io::Write, path::{Component, Path, PathBuf}, process::{Child, Command}, thread, time::Duration};
 use uuid::Uuid;
 
 const INK: u32 = 0xECECF2;
@@ -36,6 +38,9 @@ struct AccountsApp {
     selected: usize,
     dialog: Option<DialogMode>,
     input: Option<Entity<InputState>>,
+    input_events: Option<Subscription>,
+    /// Folders of profiles being launched; the main account is "".
+    opening: HashSet<String>,
     search: Entity<InputState>,
     menu: Option<usize>,
     message: Option<String>,
@@ -78,6 +83,8 @@ impl AccountsApp {
             selected: 0,
             dialog: None,
             input: None,
+            input_events: None,
+            opening: HashSet::new(),
             search,
             menu: None,
             message: storage_error.clone(),
@@ -97,7 +104,13 @@ impl AccountsApp {
             fs::copy(&path, self.root.join("accounts.json.bak"))
                 .map_err(|e| format!("Could not back up saved profiles: {e}"))?;
         }
-        fs::write(path, json).map_err(|e| e.to_string())
+        // Write a temporary file first, then swap it in, so a crash cannot
+        // leave a half-written profile list behind.
+        let temp = self.root.join("accounts.json.tmp");
+        let mut file = fs::File::create(&temp).map_err(|e| e.to_string())?;
+        file.write_all(json.as_bytes()).and_then(|()| file.sync_all()).map_err(|e| e.to_string())?;
+        drop(file);
+        fs::rename(temp, path).map_err(|e| e.to_string())
     }
 
     fn begin_text_dialog(&mut self, mode: DialogMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -105,44 +118,73 @@ impl AccountsApp {
             DialogMode::Rename(index) => self.profiles.get(index).map(|p| p.email.as_str()).unwrap_or(""),
             _ => "",
         };
-        self.input = Some(cx.new(|cx| {
+        let initial = initial.to_owned();
+        let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Profile name or email")
                 .default_value(initial)
+        });
+        self.input_events = Some(cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.save_text_dialog(cx);
+            }
         }));
+        self.input = Some(input);
         self.dialog = Some(mode);
         self.message = None;
         cx.notify();
     }
 
-    fn open_profile(&mut self, index: usize) {
-        if index > 0 {
+    fn open_profile(&mut self, index: usize, cx: &mut Context<Self>) {
+        let folder = if index == 0 {
+            String::new()
+        } else {
             let Some(profile) = self.profiles.get(index - 1) else { return };
             if !safe_folder_name(&profile.folder) {
                 self.message = Some("This profile has an invalid data folder. Its files were left untouched.".into());
+                cx.notify();
                 return;
             }
+            profile.folder.clone()
+        };
+        if !self.opening.insert(folder.clone()) {
+            return;
         }
-        match claude_package() {
-            Ok(package) if index == 0 => {
-                let app = format!("shell:AppsFolder\\{}!{}", package.family, package.app_id);
-                if let Err(error) = Command::new("explorer.exe").arg(app).spawn() {
-                    self.message = Some(format!("Could not open Claude: {error}"));
+        self.message = None;
+        cx.notify();
+        // Looking up Claude runs PowerShell, so keep it off the UI thread.
+        let lookup = cx.background_executor().spawn(async { claude_package() });
+        cx.spawn(async move |this, cx| {
+            let package = lookup.await;
+            let _ = this.update(cx, |this, cx| {
+                this.opening.remove(&folder);
+                match package {
+                    Ok(package) => this.launch(package, &folder),
+                    Err(error) => this.message = Some(error),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn launch(&mut self, package: ClaudePackage, folder: &str) {
+        if folder.is_empty() {
+            let app = format!("shell:AppsFolder\\{}!{}", package.family, package.app_id);
+            if let Err(error) = Command::new("explorer.exe").arg(app).spawn() {
+                self.message = Some(format!("Could not open Claude: {error}"));
             }
-            Ok(package) => {
-                let exe = PathBuf::from(package.location).join("app").join("Claude.exe");
-                let folder_name = self.profiles[index - 1].folder.clone();
-                let folder = self.root.join(&folder_name);
-                match Command::new(exe)
-                    .arg(format!("--user-data-dir={}", folder.display()))
-                    .spawn()
-                {
-                    Ok(child) => self.sessions.entry(folder_name).or_default().push(child),
-                    Err(error) => self.message = Some(format!("Could not open Claude: {error}")),
-                }
-            }
-            Err(error) => self.message = Some(error),
+            return;
+        }
+        // The profile may have been removed while Claude was being looked up.
+        if !self.profiles.iter().any(|p| p.folder == folder) {
+            return;
+        }
+        let exe = PathBuf::from(package.location).join("app").join("Claude.exe");
+        let data = self.root.join(folder);
+        match Command::new(exe).arg(format!("--user-data-dir={}", data.display())).spawn() {
+            Ok(child) => self.sessions.entry(folder.to_owned()).or_default().push(child),
+            Err(error) => self.message = Some(format!("Could not open Claude: {error}")),
         }
     }
 
@@ -155,6 +197,7 @@ impl AccountsApp {
             cx.notify();
             return;
         }
+        self.message = None;
         match mode {
             DialogMode::Add => {
                 if self.profiles.iter().any(|p| p.email.eq_ignore_ascii_case(&value)) {
@@ -166,7 +209,14 @@ impl AccountsApp {
                 self.profiles.push(Profile { email: value, folder });
                 self.selected = self.profiles.len();
                 match self.persist() {
-                    Ok(()) => self.open_profile(self.selected),
+                    Ok(()) => {
+                        // Close first: a launch error then shows on the main screen.
+                        self.dialog = None;
+                        self.input = None;
+                        self.input_events = None;
+                        self.open_profile(self.selected, cx);
+                        return;
+                    }
                     Err(error) => {
                         self.profiles.pop();
                         self.selected = 0;
@@ -194,6 +244,7 @@ impl AccountsApp {
         if self.message.is_none() {
             self.dialog = None;
             self.input = None;
+            self.input_events = None;
         }
         cx.notify();
     }
@@ -212,20 +263,33 @@ impl AccountsApp {
             cx.notify();
             return;
         }
+        self.dialog = None;
+        // Windows refuses to rename a folder while a file inside it is open, so
+        // this also catches Claude windows left over from an earlier run.
+        // Nothing is deleted unless the whole folder can be moved aside.
         let data = self.root.join(&profile.folder);
-        if data.exists() {
-            if let Err(error) = fs::remove_dir_all(&data) {
-                self.message = Some(format!("Could not delete profile data. Close its Claude window and try again: {error}"));
-                self.dialog = None;
+        let trash = self.root.join(format!("{}.removing", profile.folder));
+        let had_data = data.exists();
+        if had_data {
+            if let Err(error) = rename_with_retry(&data, &trash) {
+                self.message = Some(format!("Nothing was removed. Close this profile's Claude window and try again: {error}"));
                 cx.notify();
                 return;
             }
         }
-        self.profiles.remove(index);
+        let removed = self.profiles.remove(index);
         self.selected = 0;
-        self.dialog = None;
+        self.menu = None;
         if let Err(error) = self.persist() {
-            self.message = Some(format!("Profile data was removed, but the list could not be saved: {error}"));
+            self.profiles.insert(index, removed);
+            self.message = Some(match had_data.then(|| fs::rename(&trash, &data)) {
+                Some(Err(restore)) => format!("Could not save the list: {error}. The profile data is in {}: {restore}", trash.display()),
+                _ => format!("Nothing was removed because the list could not be saved: {error}"),
+            });
+        } else if had_data {
+            if let Err(error) = fs::remove_dir_all(&trash) {
+                self.message = Some(format!("Profile removed, but some files remain in {}: {error}", trash.display()));
+            }
         }
         cx.notify();
     }
@@ -236,16 +300,40 @@ impl AccountsApp {
             let running = child.try_wait().map_err(|error| error.to_string())?.is_none();
             if !running { continue; }
             let pid = child.id().to_string();
-            let output = Command::new("taskkill.exe")
+            let output = hidden_command("taskkill.exe")
                 .args(["/PID", pid.as_str(), "/T", "/F"])
                 .output()
                 .map_err(|error| error.to_string())?;
             if !output.status.success() {
                 return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
             }
+            child.wait().map_err(|error| error.to_string())?;
         }
         Ok(())
     }
+}
+
+/// A command that does not flash a console window.
+fn hidden_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Processes that were just stopped can take a moment to release their files.
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..10 {
+        if fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    fs::rename(from, to)
 }
 
 fn safe_folder_name(folder: &str) -> bool {
@@ -258,7 +346,7 @@ struct ClaudePackage { family: String, app_id: String, location: String }
 
 fn claude_package() -> Result<ClaudePackage, String> {
     let script = "$p=Get-AppxPackage -Name Claude | Select-Object -First 1; if(-not $p){exit 3}; $m=Get-AppxPackageManifest $p; [pscustomobject]@{family=$p.PackageFamilyName;location=$p.InstallLocation;appId=@($m.Package.Applications.Application)[0].Id}|ConvertTo-Json -Compress";
-    let output = Command::new("powershell.exe")
+    let output = hidden_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
         .map_err(|e| format!("Could not check for Claude: {e}"))?;
@@ -281,7 +369,7 @@ impl Render for AccountsApp {
         if query.is_empty() || "main account your normal claude profile".contains(&query) {
             grid = grid.child(profile_card(
                 "Main account".into(), "Your normal Claude profile".into(), 0, true,
-                self.selected == 0, self.menu == Some(0), cx,
+                self.selected == 0, self.menu == Some(0), self.opening.contains(""), cx,
             ));
         }
         for (index, profile) in self.profiles.iter().enumerate() {
@@ -289,7 +377,8 @@ impl Render for AccountsApp {
                 let card_index = index + 1;
                 grid = grid.child(profile_card(
                     profile.email.clone(), "Separate Claude profile".into(), card_index, false,
-                    self.selected == card_index, self.menu == Some(card_index), cx,
+                    self.selected == card_index, self.menu == Some(card_index),
+                    self.opening.contains(&profile.folder), cx,
                 ));
             }
         }
@@ -349,7 +438,7 @@ impl Render for AccountsApp {
                 }
                 card = card.child(div().flex().justify_end().gap_2().pt_2()
                     .child(action_button("cancel-dialog", "Cancel", SURFACE_ALT, cx.listener(|this, _, _, cx| {
-                        this.dialog = None; this.input = None; this.message = None; cx.notify();
+                        this.dialog = None; this.input = None; this.input_events = None; this.message = None; cx.notify();
                     })))
                     .child(action_button("save-dialog", "Save and sign in", ACCENT, cx.listener(|this, _, _, cx| {
                         this.save_text_dialog(cx)
@@ -365,7 +454,7 @@ impl Render for AccountsApp {
                         }
                     }))));
             }
-            body = body.child(div().id("profile-dialog-overlay").absolute().inset_0().flex()
+            body = body.child(div().id("profile-dialog-overlay").absolute().inset_0().occlude().flex()
                 .items_center().justify_center().bg(hsla(0., 0., 0., 0.76)).child(card));
         }
         body
@@ -395,6 +484,7 @@ fn profile_card(
     is_main: bool,
     selected: bool,
     menu_open: bool,
+    opening: bool,
     cx: &mut Context<AccountsApp>,
 ) -> impl IntoElement {
     let initials = title.chars().next().unwrap_or('A').to_uppercase().to_string();
@@ -448,9 +538,9 @@ fn profile_card(
         .font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(INK))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.selected = index;
-            this.open_profile(index);
+            this.open_profile(index, cx);
             cx.notify();
-        })).child("Open"));
+        })).child(if opening { "Opening..." } else { "Open" }));
     card
 }
 
