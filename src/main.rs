@@ -43,6 +43,8 @@ enum DialogMode {
     Add,
     Rename(usize),
     Remove(usize),
+    /// Card index; 0 is the main account.
+    Quit(usize),
 }
 
 struct AccountsApp {
@@ -52,8 +54,9 @@ struct AccountsApp {
     input_events: Option<Subscription>,
     /// Folders of profiles being launched; the main account is "".
     opening: HashSet<String>,
-    /// Folders of profiles with an open Claude app; the main account is "".
-    running: HashSet<String>,
+    /// Process IDs of each open Claude, by profile folder; "" is the main account.
+    running: HashMap<String, Vec<u32>>,
+    quitting: HashSet<String>,
     /// The main account is not in accounts.json, so its time is kept apart.
     main_last_used: Option<u64>,
     search: Entity<InputState>,
@@ -100,7 +103,8 @@ impl AccountsApp {
             .and_then(|text| text.trim().parse().ok());
         watch_running(cx);
         Self {
-            running: HashSet::new(),
+            running: HashMap::new(),
+            quitting: HashSet::new(),
             main_last_used,
             profiles,
             dialog: None,
@@ -216,6 +220,41 @@ impl AccountsApp {
         }
     }
 
+    fn folder_of_card(&self, index: usize) -> Option<String> {
+        match index {
+            0 => Some(String::new()),
+            _ => self.profiles.get(index - 1).map(|p| p.folder.clone()),
+        }
+    }
+
+    /// Closing Claude's window only hides it, so quitting ends the processes.
+    fn quit_profile(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.dialog = None;
+        let Some(folder) = self.folder_of_card(index) else { return };
+        if !self.quitting.insert(folder.clone()) {
+            return;
+        }
+        self.message = None;
+        cx.notify();
+        let target = folder.clone();
+        let task = cx.background_executor().spawn(async move { quit_claude(&target) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.quitting.remove(&folder);
+                match result {
+                    Ok(()) => {
+                        this.running.remove(&folder);
+                        this.sessions.remove(&folder);
+                    }
+                    Err(error) => this.message = Some(format!("Could not quit Claude: {error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn record_use(&mut self, folder: &str) {
         let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else { return };
         let now = now.as_secs();
@@ -290,7 +329,7 @@ impl AccountsApp {
                     }
                 }
             }
-            DialogMode::Remove(_) => return,
+            DialogMode::Remove(_) | DialogMode::Quit(_) => return,
         }
         if self.message.is_none() {
             self.dialog = None;
@@ -389,18 +428,44 @@ fn watch_running(cx: &mut Context<AccountsApp>) {
     .detach();
 }
 
-fn running_profiles(system: &mut System) -> HashSet<String> {
+fn quit_claude(folder: &str) -> Result<(), String> {
+    // Look the processes up again: an ID from an earlier scan may be stale.
+    let mut system = System::new();
+    let Some(pids) = running_profiles(&mut system).remove(folder) else { return Ok(()) };
+    let mut failure = String::new();
+    for pid in pids {
+        let output = hidden_command("taskkill.exe")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            failure = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        }
+    }
+    // taskkill can report a helper that had already exited, so go by what is left.
+    for _ in 0..10 {
+        thread::sleep(Duration::from_millis(200));
+        if !running_profiles(&mut system).contains_key(folder) {
+            return Ok(());
+        }
+    }
+    Err(if failure.is_empty() { "it is still running.".into() } else { failure })
+}
+
+fn running_profiles(system: &mut System) -> HashMap<String, Vec<u32>> {
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         ProcessRefreshKind::new().with_cmd(UpdateKind::OnlyIfNotSet).with_exe(UpdateKind::OnlyIfNotSet),
     );
-    system.processes().values()
-        .filter_map(|process| {
-            let exe = process.exe()?.to_string_lossy();
-            let args: Vec<String> = process.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-            profile_of_process(&exe, &args)
-        })
-        .collect()
+    let mut running: HashMap<String, Vec<u32>> = HashMap::new();
+    for (pid, process) in system.processes() {
+        let Some(exe) = process.exe() else { continue };
+        let args: Vec<String> = process.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        if let Some(folder) = profile_of_process(&exe.to_string_lossy(), &args) {
+            running.entry(folder).or_default().push(pid.as_u32());
+        }
+    }
+    running
 }
 
 /// Which profile a process is the Claude desktop app for: "" for the main
@@ -494,7 +559,7 @@ impl Render for AccountsApp {
             grid = grid.child(profile_card(
                 "Main account".into(), "Your normal Claude profile".into(), 0, card_width,
                 false, self.opening.contains(""),
-                Status { running: self.running.contains(""), last_used: last_used.as_deref() == Some("") }, cx,
+                Status { running: self.running.contains_key(""), quitting: self.quitting.contains(""), last_used: last_used.as_deref() == Some("") }, cx,
             ));
         }
         for (index, profile) in self.profiles.iter().enumerate() {
@@ -505,7 +570,8 @@ impl Render for AccountsApp {
                     profile.email.clone(), "Separate Claude profile".into(), card_index, card_width,
                     self.menu == Some(card_index), self.opening.contains(&profile.folder),
                     Status {
-                        running: self.running.contains(&profile.folder),
+                        running: self.running.contains_key(&profile.folder),
+                        quitting: self.quitting.contains(&profile.folder),
                         last_used: last_used.as_deref() == Some(profile.folder.as_str()),
                     }, cx,
                 ));
@@ -563,6 +629,7 @@ impl Render for AccountsApp {
                 DialogMode::Add => "Add profile",
                 DialogMode::Rename(_) => "Rename profile",
                 DialogMode::Remove(_) => "Remove profile?",
+                DialogMode::Quit(_) => "Quit Claude?",
             };
             let description = match mode {
                 DialogMode::Add => "Choose a label, then sign in to Claude in the new window.".to_owned(),
@@ -570,6 +637,13 @@ impl Render for AccountsApp {
                 DialogMode::Remove(index) => self.profiles.get(index).map(|p| format!(
                     "Remove {} and delete its local data? Claude sessions launched from this app will be closed.", p.email,
                 )).unwrap_or_default(),
+                DialogMode::Quit(index) => {
+                    let name = match index {
+                        0 => "the main account".to_owned(),
+                        _ => self.profiles.get(index - 1).map(|p| p.email.clone()).unwrap_or_default(),
+                    };
+                    format!("Quit Claude for {name}? Anything it is still working on will stop.")
+                }
             };
             let mut card = div().w(px((viewport - 40.).min(440.))).bg(rgb(SURFACE)).rounded(px(20.)).border_1()
                 .border_color(rgb(BORDER)).shadow_lg().p_8().flex().flex_col().gap_5()
@@ -593,6 +667,12 @@ impl Render for AccountsApp {
                     .child(action_button("cancel-dialog", "Cancel", SURFACE_ALT, cancel))
                     .child(action_button("save-dialog", save, ACCENT, cx.listener(|this, _, _, cx| {
                         this.save_text_dialog(cx)
+                    }))));
+            } else if let DialogMode::Quit(index) = mode {
+                card = card.child(div().flex().justify_end().gap_3()
+                    .child(action_button("cancel-quit", "Cancel", SURFACE_ALT, cancel))
+                    .child(action_button("confirm-quit", "Quit Claude", DANGER, cx.listener(move |this, _, _, cx| {
+                        this.quit_profile(index, cx);
                     }))));
             } else {
                 card = card.child(div().flex().justify_end().gap_3()
@@ -631,6 +711,7 @@ fn logo_profile(color: u32, height: gpui::Pixels) -> impl IntoElement {
 
 struct Status {
     running: bool,
+    quitting: bool,
     last_used: bool,
 }
 
@@ -685,14 +766,25 @@ fn profile_card(
         .flex().flex_col().gap_6()
         .child(identity);
     let (open_color, open_text) = if is_main { (ACCENT, 0xFFFFFF) } else { (ACCENT_DIM, ACCENT_TEXT) };
-    card = card.child(div().id(format!("open-profile-{index}")).w_full().h(px(44.)).bg(rgb(open_color))
+    let open = div().id(format!("open-profile-{index}")).flex_1().h(px(44.)).bg(rgb(open_color))
         .rounded(px(12.)).cursor_pointer().flex().items_center().justify_center().text_sm()
         .font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(open_text))
         .hover(|style| style.opacity(0.88)).active(|style| style.opacity(0.72))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.open_profile(index, cx);
             cx.notify();
-        })).child(if opening { "Opening..." } else { "Open" }));
+        })).child(if opening { "Opening..." } else { "Open" });
+    let mut actions = div().flex().gap_2().child(open);
+    if status.running {
+        let label = if status.quitting { "Quitting..." } else { "Quit" };
+        actions = actions.child(action_button(format!("quit-profile-{index}"), label, SURFACE_ALT, cx.listener(move |this, _, _, cx| {
+            this.menu = None;
+            this.message = None;
+            this.dialog = Some(DialogMode::Quit(index));
+            cx.notify();
+        })));
+    }
+    card = card.child(actions);
     if menu_open && !is_main {
         // Floats above the other cards without changing any card's size.
         let menu = div().absolute().top(px(68.)).right(px(16.)).w(px(168.)).p_1()
