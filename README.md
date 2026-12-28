@@ -26,3 +26,5 @@ The release executable is `target\release\claude-accounts.exe`.
 The profile-stack logo is in the header and in the Windows executable icon. Its
 vector source is `assets/claude-accounts.svg`; the Windows icon is
 `assets/claude-accounts.ico`.
+
+The code is a Cargo workspace; see `ARCHITECTURE.md`.

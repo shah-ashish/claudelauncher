@@ -1,6 +1,6 @@
 # Profile Launcher architecture
 
-Status: planned (28 December 2026). The current code is still a single `src/main.rs`.
+Status: step 1 done. `crates/domain` exists; the app is still one file in `crates/launcher`.
 
 The launcher becomes a general tool: a user adds any supported app and creates
 separate profiles for it. The code is split into layers with fixed contracts, so
@@ -93,7 +93,7 @@ pub struct Profile {
 
 pub trait IsolationStrategy: Send + Sync {
     fn launch_spec(&self, profile_dir: Option<&Path>) -> LaunchSpec; // args + env
-    fn owns(&self, process: &ProcessInfo, profile_dir: Option<&Path>) -> bool;
+    fn owns(&self, process: &ProcessInfo, executable: &Path, profile_dir: Option<&Path>) -> bool;
     fn can_detect_running(&self) -> bool;
 }
 
@@ -103,11 +103,15 @@ pub trait ProfileRepository {
 }
 
 pub trait ProcessController: Send + Sync {
+    fn resolve(&self, target: &LaunchTarget) -> Result<PathBuf, LaunchError>;
     fn list(&self) -> Vec<ProcessInfo>;
     fn start(&self, target: &LaunchTarget, spec: &LaunchSpec) -> Result<Pid, LaunchError>;
     fn stop_tree(&self, pid: Pid) -> Result<(), StopError>;
 }
 ```
+
+`ProfileDirs` (safe folder removal) and `InstalledApps` (the scan behind "Add app")
+are also in `crates/domain`, which holds the exact definitions.
 
 `ProfileService`, `AppService` and `SessionService` receive these traits when they
 are created. Tests pass in fake versions, so most rules can be tested without Windows.

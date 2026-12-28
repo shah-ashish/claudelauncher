@@ -5,9 +5,9 @@ Profile Launcher: a Windows app (Rust, GPUI) that runs separate profiles of othe
 The design and build plan are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Current state
-The layered workspace is planned, not built yet. All code is in `src/main.rs`,
-and it supports Claude only. Until the workspace exists, the crate rules below
-describe where new code is meant to go.
+The workspace has two crates. `crates/domain` holds the shared types and traits.
+`crates/launcher` is the app, still in one `main.rs` and supporting Claude only.
+The other crates in ARCHITECTURE.md are created in later steps.
 
 ## UI work
 - Read [ui/README.md](ui/README.md) first: screens, user flow, rules and colors.
@@ -34,7 +34,7 @@ describe where new code is meant to go.
 - Do not add a dependency without saying why.
 
 ## Done means
-- `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` pass.
+- `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test --workspace` pass.
 - New rules have tests.
 - The pull request says what changed and what was not tested.
 
