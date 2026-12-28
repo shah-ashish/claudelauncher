@@ -42,8 +42,8 @@ pub fn list(system: &mut System) -> Vec<ProcessInfo> {
 }
 
 /// Ends a process and everything it started, and waits until it is gone.
-pub fn stop_tree(system: &mut System, pid: Pid) -> Result<(), StopError> {
-    if !is_alive(system, pid) {
+pub fn stop_tree(pid: Pid) -> Result<(), StopError> {
+    if !is_alive(pid) {
         return Ok(());
     }
     let output = hidden_command("taskkill.exe")
@@ -52,7 +52,7 @@ pub fn stop_tree(system: &mut System, pid: Pid) -> Result<(), StopError> {
         .map_err(|e| StopError(e.to_string()))?;
     // taskkill can report a helper that had already exited, so go by what is left.
     for _ in 0..10 {
-        if !is_alive(system, pid) {
+        if !is_alive(pid) {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(200));
@@ -65,7 +65,10 @@ pub fn stop_tree(system: &mut System, pid: Pid) -> Result<(), StopError> {
     }))
 }
 
-fn is_alive(system: &mut System, pid: Pid) -> bool {
+fn is_alive(pid: Pid) -> bool {
+    // A new snapshot each time: sysinfo keeps exited processes in an old one
+    // when it is asked about single IDs.
+    let mut system = System::new();
     let pid = sysinfo::Pid::from_u32(pid);
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), ProcessRefreshKind::new());
     system.process(pid).is_some()
