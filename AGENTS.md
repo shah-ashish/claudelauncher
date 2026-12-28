@@ -5,8 +5,9 @@ Profile Launcher: a Windows app (Rust, GPUI) that runs separate profiles of othe
 The design and build plan are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Current state
-The workspace has two crates. `crates/domain` holds the shared types and traits.
-`crates/launcher` is the app, still in one `main.rs` and supporting Claude only.
+`crates/domain` holds the shared types and traits. `crates/storage`, `crates/platform`
+and `crates/strategies` implement them. `crates/launcher` is the app, still in one
+`main.rs`, supporting Claude only and not using the other crates yet.
 The other crates in ARCHITECTURE.md are created in later steps.
 
 ## UI work

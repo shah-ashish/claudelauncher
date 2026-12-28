@@ -1,6 +1,7 @@
 # Profile Launcher architecture
 
-Status: step 1 done. `crates/domain` exists; the app is still one file in `crates/launcher`.
+Status: step 2 done. `domain`, `storage`, `platform` and `strategies` exist. The app is
+still one file in `crates/launcher` and does not use them yet.
 
 The launcher becomes a general tool: a user adds any supported app and creates
 separate profiles for it. The code is split into layers with fixed contracts, so
