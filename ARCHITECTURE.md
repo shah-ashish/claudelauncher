@@ -156,6 +156,12 @@ flowchart TD
   E -- no --> G[Change method or save as not verified]
 ```
 
+## Screens
+
+Home lists the added apps, each app opens its profiles, and "Add app" lists only
+apps installed on the computer. The flow, screens and styles are in
+[ui/README.md](ui/README.md).
+
 ## Data storage and migration
 
 One versioned file, `%APPDATA%\ProfileLauncher\apps.json`, lists every app and its

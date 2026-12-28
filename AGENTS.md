@@ -9,6 +9,11 @@ The layered workspace is planned, not built yet. All code is in `src/main.rs`,
 and it supports Claude only. Until the workspace exists, the crate rules below
 describe where new code is meant to go.
 
+## UI work
+- Read [ui/README.md](ui/README.md) first: screens, user flow, rules and colors.
+- Design files are in `ui/design/`. Match them, and update them when the design changes.
+- "Add app" lists only apps installed on the user's computer.
+
 ## Before you change anything
 - Read this file and the README.md of the crate you will edit.
 - Work in one crate per task. If you need a second one, stop and say why.

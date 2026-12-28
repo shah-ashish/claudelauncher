@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Profile Launcher flow</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0}
+a{color:#d6d4ff}a:hover{color:#ffffff}
+button{cursor:pointer;font-family:inherit}
+button:hover{filter:brightness(1.15)}
+button:focus-visible,input:focus-visible{outline:3px solid #9b98ee;outline-offset:2px}
+</style>
+</helmet>
+<div style="position: relative; min-height: 800px; box-sizing: border-box; background: #0f1015; color-scheme: dark; color: #f1f1f6; font-family: Inter, system-ui, sans-serif; padding: 48px 24px">
+<div style="max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 32px">
+
+  <header style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 20px">
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <sc-if value="{{notHome}}" hint-placeholder-val="{{false}}">
+        <button onClick="{{goHome}}" style="align-self: flex-start; height: 44px; padding: 0 14px 0 10px; border: 1px solid #2c2e3a; border-radius: 12px; background: #1a1b23; color: #f1f1f6; font-size: 14px; font-weight: 600">← Home</button>
+      </sc-if>
+      <h1 style="margin: 0; font-size: 32px; font-weight: 700; letter-spacing: -0.02em">{{title}}</h1>
+      <p style="margin: 0; font-size: 15px; color: #a5a7b8">{{subtitle}}</p>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; gap: 12px">
+      <sc-if value="{{showSearch}}" hint-placeholder-val="{{false}}">
+        <input type="search" aria-label="Search" placeholder="{{searchHint}}" value="{{query}}" onChange="{{onQuery}}" style="width: 260px; height: 44px; box-sizing: border-box; padding: 0 16px; border: 1px solid #373947; border-radius: 12px; background: #1a1b23; color: #f1f1f6; font-family: inherit; font-size: 14px">
+      </sc-if>
+      <sc-if value="{{showPrimary}}" hint-placeholder-val="{{true}}">
+        <button onClick="{{primary}}" style="height: 44px; padding: 0 20px; border: 0; border-radius: 12px; background: #4f4ac9; color: #ffffff; font-size: 14px; font-weight: 600">{{primaryText}}</button>
+      </sc-if>
+    </div>
+  </header>
+
+  <sc-if value="{{isEmpty}}" hint-placeholder-val="{{false}}">
+    <section style="border: 1px dashed #454756; border-radius: 18px; padding: 72px 24px; display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center">
+      <h2 style="margin: 0; font-size: 22px; font-weight: 700">No apps yet</h2>
+      <p style="margin: 0; max-width: 420px; font-size: 15px; line-height: 1.6; color: #a5a7b8">Add an app from this computer, then create a separate profile for each account.</p>
+      <button onClick="{{goAdd}}" style="margin-top: 8px; height: 48px; padding: 0 28px; border: 0; border-radius: 12px; background: #4f4ac9; color: #ffffff; font-size: 15px; font-weight: 600">+ Add app</button>
+    </section>
+  </sc-if>
+
+  <sc-if value="{{isHome}}" hint-placeholder-val="{{true}}">
+    <main style="display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px">
+      <sc-for list="{{homeApps}}" as="a" hint-placeholder-count="3">
+        <article style="background: #1a1b23; border: 1px solid {{a.border}}; border-radius: 18px; padding: 20px; display: flex; flex-direction: column; gap: 24px">
+          <div style="display: flex; align-items: center; gap: 14px">
+            <div aria-hidden="true" style="width: 48px; height: 48px; flex-shrink: 0; border-radius: 14px; background: {{a.bg}}; color: {{a.fg}}; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 700">{{a.initial}}</div>
+            <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+              <h2 style="margin: 0; font-size: 16px; font-weight: 600">{{a.name}}</h2>
+              <span style="font-size: 13px; color: #a5a7b8">{{a.countText}}</span>
+              <sc-if value="{{a.hasRunning}}" hint-placeholder-val="{{false}}">
+                <span style="align-self: flex-start; padding: 2px 8px; border-radius: 6px; background: #17382e; color: #3fcb8f; font-size: 12px; font-weight: 600">{{a.runningText}}</span>
+              </sc-if>
+            </div>
+          </div>
+          <div style="display: flex; gap: 8px">
+            <button onClick="{{a.open}}" style="flex: 1; height: 44px; border: 0; border-radius: 12px; background: #2b2a55; color: #d6d4ff; font-size: 14px; font-weight: 600">View profiles</button>
+            <button aria-label="{{a.removeLabel}}" onClick="{{a.remove}}" style="height: 44px; padding: 0 14px; border: 0; border-radius: 12px; background: #24252e; color: #a5a7b8; font-size: 13px; font-weight: 600">Remove</button>
+          </div>
+        </article>
+      </sc-for>
+    </main>
+  </sc-if>
+
+  <sc-if value="{{isAdd}}" hint-placeholder-val="{{false}}">
+    <main style="display: flex; flex-direction: column; gap: 12px">
+      <sc-for list="{{installed}}" as="i" hint-placeholder-count="6">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; background: #1a1b23; border: 1px solid #2c2e3a; border-radius: 14px; padding: 14px 20px">
+          <div aria-hidden="true" style="width: 40px; height: 40px; border-radius: 12px; background: {{i.bg}}; color: {{i.fg}}; display: flex; align-items: center; justify-content: center; font-weight: 700">{{i.initial}}</div>
+          <div style="flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 4px">
+            <span style="font-size: 15px; font-weight: 600">{{i.name}}</span>
+            <span style="font-size: 13px; color: #a5a7b8">{{i.note}}</span>
+          </div>
+          <span style="padding: 3px 10px; border-radius: 6px; background: {{i.tagBg}}; color: {{i.tagFg}}; font-size: 12px; font-weight: 600">{{i.tag}}</span>
+          <sc-if value="{{i.canAdd}}" hint-placeholder-val="{{true}}">
+            <button onClick="{{i.add}}" style="width: 88px; height: 44px; border: 0; border-radius: 12px; background: #4f4ac9; color: #ffffff; font-size: 14px; font-weight: 600">Add</button>
+          </sc-if>
+          <sc-if value="{{i.added}}" hint-placeholder-val="{{false}}">
+            <span style="width: 88px; text-align: center; font-size: 13px; color: #a5a7b8">✓ Added</span>
+          </sc-if>
+        </div>
+      </sc-for>
+      <button onClick="{{browse}}" style="height: 52px; border: 1px dashed #454756; border-radius: 14px; background: transparent; color: #d6d4ff; font-size: 14px; font-weight: 600">App not listed? Browse for an .exe file</button>
+      <sc-if value="{{browsed}}" hint-placeholder-val="{{false}}">
+        <p style="margin: 0; font-size: 13px; color: #a5a7b8">In the real app this opens the Windows file picker.</p>
+      </sc-if>
+    </main>
+  </sc-if>
+
+  <sc-if value="{{isProfiles}}" hint-placeholder-val="{{false}}">
+    <main style="display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px">
+      <sc-for list="{{profiles}}" as="p" hint-placeholder-count="3">
+        <article style="background: #1a1b23; border: 1px solid {{p.border}}; border-radius: 18px; padding: 20px; display: flex; flex-direction: column; gap: 24px">
+          <div style="display: flex; align-items: center; gap: 14px">
+            <div aria-hidden="true" style="width: 48px; height: 48px; flex-shrink: 0; border-radius: 14px; background: {{p.bg}}; color: {{p.fg}}; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 700">{{p.initial}}</div>
+            <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+              <h2 style="margin: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{p.name}}</h2>
+              <span style="font-size: 13px; color: {{p.subColor}}">{{p.sub}}</span>
+            </div>
+          </div>
+          <div style="display: flex; gap: 8px">
+            <button onClick="{{p.open}}" style="flex: 1; height: 44px; border: 0; border-radius: 12px; background: #2b2a55; color: #d6d4ff; font-size: 14px; font-weight: 600">Open</button>
+            <sc-if value="{{p.running}}" hint-placeholder-val="{{false}}">
+              <button onClick="{{p.quit}}" style="height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: #24252e; color: #f1f1f6; font-size: 14px; font-weight: 600">Quit</button>
+            </sc-if>
+          </div>
+        </article>
+      </sc-for>
+    </main>
+  </sc-if>
+</div>
+
+<sc-if value="{{showForm}}" hint-placeholder-val="{{false}}">
+  <div style="position: absolute; inset: 0; background: rgba(0,0,0,0.65); display: flex; align-items: flex-start; justify-content: center; padding: 200px 16px 16px">
+    <div role="dialog" aria-label="Add profile" style="width: 100%; max-width: 440px; box-sizing: border-box; background: #1a1b23; border: 1px solid #2c2e3a; border-radius: 20px; padding: 32px; display: flex; flex-direction: column; gap: 20px">
+      <h2 style="margin: 0; font-size: 22px; font-weight: 700">Add profile</h2>
+      <label style="display: flex; flex-direction: column; gap: 8px; font-size: 13px; font-weight: 600">Profile name or email
+        <input type="text" value="{{draft}}" onChange="{{onDraft}}" placeholder="e.g. Work" style="height: 48px; box-sizing: border-box; padding: 0 14px; border: 1px solid #454756; border-radius: 12px; background: #24252e; color: #f1f1f6; font-family: inherit; font-size: 15px">
+      </label>
+      <div style="display: flex; justify-content: flex-end; gap: 10px">
+        <button onClick="{{close}}" style="height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #24252e; color: #f1f1f6; font-size: 14px; font-weight: 600">Cancel</button>
+        <button onClick="{{save}}" style="height: 44px; padding: 0 20px; border: 0; border-radius: 12px; background: #4f4ac9; color: #ffffff; font-size: 14px; font-weight: 600">Save and sign in</button>
+      </div>
+    </div>
+  </div>
+</sc-if>
+
+<sc-if value="{{showRemove}}" hint-placeholder-val="{{false}}">
+  <div style="position: absolute; inset: 0; background: rgba(0,0,0,0.65); display: flex; align-items: flex-start; justify-content: center; padding: 220px 16px 16px">
+    <div role="alertdialog" aria-label="Remove app" style="width: 100%; max-width: 480px; box-sizing: border-box; background: #1a1b23; border: 1px solid #2c2e3a; border-radius: 20px; padding: 32px; display: flex; flex-direction: column; gap: 20px">
+      <h2 style="margin: 0; font-size: 22px; font-weight: 700">{{removeTitle}}</h2>
+      <p style="margin: 0; font-size: 14px; line-height: 1.6; color: #a5a7b8">The app stays installed. Keep its profiles to get them back if you add it again.</p>
+      <div style="display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px">
+        <button onClick="{{close}}" style="height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #24252e; color: #f1f1f6; font-size: 14px; font-weight: 600">Cancel</button>
+        <button onClick="{{removeDelete}}" style="height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #b3261e; color: #ffffff; font-size: 14px; font-weight: 600">Delete profiles</button>
+        <button onClick="{{removeKeep}}" style="height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #4f4ac9; color: #ffffff; font-size: 14px; font-weight: 600">Keep profiles</button>
+      </div>
+    </div>
+  </div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+const CATALOG = [
+  { id: 'claude', name: 'Claude', note: 'Separate data folder', tag: 'Supported' },
+  { id: 'chrome', name: 'Google Chrome', note: 'Separate data folder', tag: 'Supported' },
+  { id: 'code', name: 'Visual Studio Code', note: 'Separate data and extensions folders', tag: 'Supported' },
+  { id: 'brave', name: 'Brave', note: 'Separate data folder', tag: 'Supported' },
+  { id: 'edge', name: 'Microsoft Edge', note: 'Separate data folder', tag: 'Supported' },
+  { id: 'firefox', name: 'Firefox', note: 'Separate Firefox profile', tag: 'Supported' },
+  { id: 'slack', name: 'Slack', note: 'May not keep accounts separate', tag: 'Not tested' }
+];
+// Sample of what a scan of one computer found. The real app lists only apps it
+// detects; CATALOG just says how each known app can be separated.
+const INSTALLED = ['claude', 'chrome', 'brave', 'edge'];
+const TONES = [['#2e2c5e', '#c9c7ff'], ['#17382e', '#8fe0c2'], ['#43291a', '#ffbd8f'], ['#182f47', '#9fcbf5'], ['#421e32', '#f5a9cd'], ['#3a3216', '#ead58a']];
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    const start = props.start || 'home';
+    const profiles = {
+      claude: [{ name: 'Main account', running: true }, { name: 'Work' }, { name: 'Personal' }],
+      chrome: [{ name: 'Default' }, { name: 'Client work' }]
+    };
+    this.state = {
+      screen: start === 'add' ? 'add' : start === 'profiles' ? 'profiles' : 'home',
+      apps: start === 'empty' ? [] : start === 'add' ? ['claude'] : ['claude', 'chrome'],
+      profiles, app: 'claude', query: '', dialog: null, target: null, draft: '', browsed: false
+    };
+  }
+  go(screen, extra) { this.setState({ screen, query: '', browsed: false, dialog: null, ...extra }); }
+  drop(deleteData) {
+    const s = this.state;
+    const profiles = { ...s.profiles };
+    if (deleteData) delete profiles[s.target];
+    this.setState({ apps: s.apps.filter((id) => id !== s.target), profiles, dialog: null });
+  }
+  renderVals() {
+    const s = this.state;
+    const q = s.query.trim().toLowerCase();
+    const info = (id) => CATALOG.find((c) => c.id === id);
+    const tone = (i) => TONES[i % TONES.length];
+    const home = s.screen === 'home';
+    const current = info(s.app);
+    const list = s.profiles[s.app] || [];
+    const update = (name, running) => this.setState({ profiles: { ...s.profiles, [s.app]: list.map((p) => p.name === name ? { ...p, running } : p) } });
+    const homeApps = s.apps.map((id) => {
+      const i = CATALOG.findIndex((c) => c.id === id);
+      const own = s.profiles[id] || [];
+      const running = own.filter((p) => p.running).length;
+      return {
+        name: info(id).name, initial: info(id).name.charAt(0), bg: tone(i)[0], fg: tone(i)[1],
+        countText: own.length + (own.length === 1 ? ' profile' : ' profiles'),
+        hasRunning: running > 0, runningText: running + ' running',
+        border: running > 0 ? '#3fcb8f' : '#2c2e3a',
+        removeLabel: 'Remove ' + info(id).name,
+        open: () => this.go('profiles', { app: id }),
+        remove: () => this.setState({ dialog: 'remove', target: id })
+      };
+    });
+    const installed = CATALOG.filter((c) => INSTALLED.includes(c.id)).map((c, i) => ({
+      name: c.name, note: c.note, tag: c.tag, initial: c.name.charAt(0), bg: tone(i)[0], fg: tone(i)[1],
+      tagBg: c.tag === 'Supported' ? '#17382e' : '#3a3216',
+      tagFg: c.tag === 'Supported' ? '#3fcb8f' : '#ead58a',
+      added: s.apps.includes(c.id), canAdd: !s.apps.includes(c.id),
+      add: () => this.go('home', { apps: s.apps.concat(c.id), profiles: { ...s.profiles, [c.id]: s.profiles[c.id] || [{ name: 'Default' }] } })
+    })).filter((c) => c.name.toLowerCase().includes(q));
+    const profiles = list.filter((p) => p.name.toLowerCase().includes(q)).map((p, i) => ({
+      name: p.name, initial: p.name.charAt(0).toUpperCase(), bg: tone(i)[0], fg: tone(i)[1],
+      running: !!p.running,
+      sub: p.running ? 'Running' : p.name === 'Main account' || p.name === 'Default' ? 'Your normal profile' : 'Separate profile',
+      subColor: p.running ? '#3fcb8f' : '#a5a7b8',
+      border: p.running ? '#3fcb8f' : '#2c2e3a',
+      open: () => update(p.name, true),
+      quit: () => update(p.name, false)
+    }));
+    const title = home ? 'Your apps' : s.screen === 'add' ? 'Add app' : current.name;
+    const subtitle = home ? 'Choose an app to manage its profiles' : s.screen === 'add' ? 'Only apps installed on this computer are listed' : 'Choose a profile to open ' + current.name;
+    return {
+      title, subtitle,
+      notHome: !home,
+      isEmpty: home && s.apps.length === 0,
+      isHome: home && s.apps.length > 0,
+      isAdd: s.screen === 'add',
+      isProfiles: s.screen === 'profiles',
+      homeApps, installed, profiles,
+      showSearch: !home,
+      searchHint: s.screen === 'add' ? 'Search apps' : 'Search profiles',
+      showPrimary: (home && s.apps.length > 0) || s.screen === 'profiles',
+      primaryText: home ? '+ Add app' : '+ Add profile',
+      primary: () => home ? this.go('add') : this.setState({ dialog: 'form', draft: '' }),
+      goHome: () => this.go('home'),
+      goAdd: () => this.go('add'),
+      browsed: s.browsed,
+      browse: () => this.setState({ browsed: true }),
+      query: s.query,
+      onQuery: (e) => this.setState({ query: e.target.value }),
+      draft: s.draft,
+      onDraft: (e) => this.setState({ draft: e.target.value }),
+      showForm: s.dialog === 'form',
+      showRemove: s.dialog === 'remove',
+      removeTitle: s.target ? 'Remove ' + info(s.target).name + '?' : '',
+      close: () => this.setState({ dialog: null }),
+      save: () => {
+        const name = s.draft.trim();
+        if (!name || list.some((p) => p.name === name)) return;
+        this.setState({ profiles: { ...s.profiles, [s.app]: list.concat({ name }) }, dialog: null });
+      },
+      removeKeep: () => this.drop(false),
+      removeDelete: () => this.drop(true)
+    };
+  }
+}
+</script>
+</body>
+</html>
