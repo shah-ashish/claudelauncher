@@ -92,7 +92,7 @@ impl ProcessController for WindowsProcesses {
     }
 
     fn stop_tree(&self, pid: Pid) -> Result<(), StopError> {
-        processes::stop_tree(&mut lock(&self.system), pid)
+        processes::stop_tree(pid)
     }
 }
 
