@@ -1,0 +1,39 @@
+# AGENTS.md
+
+## Project
+Profile Launcher: a Windows app (Rust, GPUI) that runs separate profiles of other apps.
+The design and build plan are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Current state
+The layered workspace is planned, not built yet. All code is in `src/main.rs`,
+and it supports Claude only. Until the workspace exists, the crate rules below
+describe where new code is meant to go.
+
+## Before you change anything
+- Read this file and the README.md of the crate you will edit.
+- Work in one crate per task. If you need a second one, stop and say why.
+- Branch from main: `task/<crate>-<short-name>`.
+
+## Boundaries
+- `domain` has no file, process or GPUI code.
+- `ui` calls services only.
+- Windows calls live only in `platform`.
+
+## Contracts
+- Traits and public types in `domain` are shared by everyone.
+- Change them only in their own pull request, approved by the owner.
+
+## Safety
+- Never delete a folder the launcher did not create.
+- Never overwrite a data file without going through a temporary file.
+- Do not add a dependency without saying why.
+
+## Done means
+- `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` pass.
+- New rules have tests.
+- The pull request says what changed and what was not tested.
+
+## Git
+- Open a pull request. Do not push to main unless the owner asks for it.
+
+Each crate also gets a short `README.md` covering its purpose, public interface and tests.
